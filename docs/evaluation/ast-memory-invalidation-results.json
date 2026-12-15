@@ -1,0 +1,25 @@
+{
+  "generated_at": "2026-12-15T14:09:54.689000+00:00",
+  "total_scenarios": 100,
+  "stale_scenarios": 60,
+  "stale_intercepted": 60,
+  "stale_interception_rate_pct": 100.0,
+  "comment_format_scenarios": 20,
+  "comment_format_false_drops": 0,
+  "comment_format_false_invalidation_rate_pct": 0.0,
+  "sibling_edit_scenarios": 20,
+  "sibling_edit_false_drops": 0,
+  "sibling_edit_false_invalidation_rate_pct": 0.0,
+  "alias_caller_scenarios": 20,
+  "alias_caller_hit_at_3": 20,
+  "alias_caller_hit_at_3_pct": 100.0,
+  "single_file_refresh_p50_ms": 1.57,
+  "single_file_refresh_p95_ms": 2.164,
+  "categories": {
+    "signature_change": "20/20",
+    "body_logic_change": "20/20",
+    "rename_delete_alias": "20/20",
+    "comment_format_only": "20/20",
+    "sibling_edit": "20/20"
+  }
+}

@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from codeflow.context_engine.code_index import AstDependencyGraph
 from codeflow.utils.atomic_io import locked_append, locked_read
 from codeflow.utils.helpers import ensure_dir
 from codeflow.utils.persisted_payload import sanitize_persisted_text
@@ -189,11 +190,21 @@ def _fuse(summaries: list[dict[str, Any]], vector_hits, keyword_hits, limit: int
 class TurnSummaryStore:
     """Append-only project-scoped turn summaries with bounded hybrid recall."""
 
-    def __init__(self, state_root: Path):
+    def __init__(self, state_root: Path, workspace_root: Path | None = None):
         self.path = ensure_dir(state_root / "context_memory") / "turn_summaries.jsonl"
         self._turn_ids: dict[str, str] = {}
+        self._workspace_root = Path(workspace_root) if workspace_root is not None else None
+        self._code_index = AstDependencyGraph(self._workspace_root) if self._workspace_root is not None else None
 
-    def add(self, session_key: str, turn_id: str, user_message: str, answer: str) -> None:
+    def add(
+        self,
+        session_key: str,
+        turn_id: str,
+        user_message: str,
+        answer: str,
+        *,
+        code_refs: list[dict[str, Any]] | None = None,
+    ) -> None:
         text = summarize_turn(user_message, answer)
         if not text:
             return
@@ -208,13 +219,18 @@ class TurnSummaryStore:
                         return
                 except (json.JSONDecodeError, AttributeError):
                     continue
-        record = {
+        resolved_refs = code_refs
+        if resolved_refs is None and self._code_index is not None:
+            resolved_refs = self._code_index.extract_code_refs(f"{user_message}\n{answer}")
+        record: dict[str, Any] = {
             "summary_id": identity,
             "session_key": session_key,
             "turn_id": turn_id,
             "created_at": created_at,
             "text": text,
         }
+        if resolved_refs:
+            record["code_refs"] = resolved_refs
         locked_append(self.path, [json.dumps(record, ensure_ascii=False)])
 
     def recent(self) -> list[dict[str, Any]]:
@@ -231,7 +247,9 @@ class TurnSummaryStore:
                 records.append(item)
         return records[-SUMMARY_LIMIT:]
 
-    def retrieve(self, query: str, limit: int = 3) -> tuple[list[dict[str, Any]], str]:
+    def retrieve(
+        self, query: str, limit: int = 3, *, drop_body_changed: bool = False
+    ) -> tuple[list[dict[str, Any]], str]:
         summaries = self.recent()
         if not summaries or not _terms(query):
             return [], "none"
@@ -254,7 +272,36 @@ class TurnSummaryStore:
                 :RETRIEVAL_CANDIDATES
             ]
             mode = "tfidf_fallback"
-        return _fuse(summaries, vectors, keywords, limit), mode
+        if self._code_index is None:
+            return _fuse(summaries, vectors, keywords, limit), mode
+
+        # Fuse full candidate pool first so stale memories are filtered before Top-K slicing.
+        candidates = _fuse(summaries, vectors, keywords, len(summaries))
+        by_id = {item["summary_id"]: item for item in summaries}
+        filtered_stale_count = 0
+        validated: list[tuple[float, str, dict[str, Any]]] = []
+        for candidate in candidates:
+            raw_record = by_id.get(candidate["summary_id"], {})
+            refs = raw_record.get("code_refs") or []
+            validation = self._code_index.validate_code_refs(refs, drop_body_changed=drop_body_changed)
+            if validation.should_drop:
+                filtered_stale_count += 1
+                continue
+            base_score = float(candidate["retrieval"]["rrf_score"])
+            adjusted_score = round(base_score * validation.score_multiplier, 6)
+            candidate["retrieval"]["rrf_score"] = adjusted_score
+            candidate["retrieval"]["validity"] = validation.status
+            if validation.status == "body_changed":
+                candidate["retrieval"]["needs_reverify"] = True
+            if validation.impacted_callers:
+                candidate["retrieval"]["impacted_callers"] = validation.impacted_callers
+            validated.append((adjusted_score, str(raw_record.get("created_at", "")), candidate))
+
+        validated.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
+        final_hits = [entry[2] for entry in validated[: max(0, limit)]]
+        for item in final_hits:
+            item["retrieval"]["filtered_stale_count"] = filtered_stale_count
+        return final_hits, mode
 
 
 __all__ = ["TurnSummaryStore", "summarize_turn"]

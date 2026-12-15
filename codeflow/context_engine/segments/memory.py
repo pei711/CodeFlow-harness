@@ -12,6 +12,7 @@ Local Skill availability 或 CodeFlow History 管理。
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from codeflow.context_engine.base import AssemblyContext, Segment
@@ -78,8 +79,8 @@ class RelevantTurnMemorySegmentBuilder:
     order = 4.5
     needs_prefix = False
 
-    def __init__(self, state_root) -> None:
-        self._store = TurnSummaryStore(state_root)
+    def __init__(self, state_root, workspace_root: Path | None = None) -> None:
+        self._store = TurnSummaryStore(state_root, workspace_root=workspace_root)
         self._current_messages: dict[str, str] = {}
 
     async def build(self, ctx: AssemblyContext) -> Segment:
@@ -90,14 +91,21 @@ class RelevantTurnMemorySegmentBuilder:
             lines.append(wrap_untrusted("\n".join(f"- {item['text']}" for item in hits), source="recalled conversation"))
         if not hits:
             return Segment(text="", meta={"relevant_turn_memory_hits": 0, "relevant_turn_memory_mode": mode})
-        return Segment(
-            text="\n".join(lines),
-            meta={
-                "relevant_turn_memory_hits": len(hits),
-                "relevant_turn_memory_mode": mode,
-                "relevant_turn_memory": [item["summary_id"] for item in hits],
-            },
+        impacted_callers = sorted(
+            {
+                caller
+                for item in hits
+                for caller in (item.get("retrieval", {}).get("impacted_callers") or [])
+            }
         )
+        meta: dict[str, Any] = {
+            "relevant_turn_memory_hits": len(hits),
+            "relevant_turn_memory_mode": mode,
+            "relevant_turn_memory": [item["summary_id"] for item in hits],
+        }
+        if impacted_callers:
+            meta["relevant_turn_memory_impacted_callers"] = impacted_callers
+        return Segment(text="\n".join(lines), meta=meta)
 
     async def after_turn(self, session_key: str, outcome: dict[str, Any], usage=None) -> None:
         request = self._current_messages.pop(session_key, "")

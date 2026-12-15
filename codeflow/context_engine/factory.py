@@ -143,7 +143,7 @@ def build_context_engine(
             memory_top_k=memory_config.memory_top_k,
             enabled=True,
         ),
-        RelevantTurnMemorySegmentBuilder(builder.state),
+        RelevantTurnMemorySegmentBuilder(builder.state, workspace_root=workspace),
         ActiveSkillsSegmentBuilder(builder.skills),
         SkillsSegmentBuilder(
             router,
