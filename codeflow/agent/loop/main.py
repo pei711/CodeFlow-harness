@@ -33,6 +33,7 @@ from codeflow.agent.loop.recovery import (
     RecoveryLimits,
     classify_empty_response,
 )
+from codeflow.agent.loop.savepoint import EditSavepointManager
 from codeflow.agent.subagent import SubagentManager
 from codeflow.agent.tools.ask_user import AskUserTool
 from codeflow.agent.tools.base import ToolResult
@@ -399,6 +400,7 @@ class AgentLoop:
         # Turn 因迭代上限中断时，保存 session_key -> {"checkpoint_id", "files"}；
         # 下一个 Turn 的恢复提示词会消费它。
         self._pending_recovery: dict[str, dict] = {}
+        self._savepoints = EditSavepointManager(workspace)
 
         self._sandbox_config = sandbox_config
         self._owned_ids: set[str] = set()
@@ -728,7 +730,7 @@ class AgentLoop:
             }
 
     def _inject_recovery_block(self, session_key: str, messages: list[dict]) -> None:
-        """把上轮中断现场的恢复通知前置到当前用户消息，并在成功后一次性消费。
+        """把上轮中断现场的恢复通知及 Savepoint 失败记忆前置到当前用户消息，并在成功后一次性消费。
 
         方法按 ``session_key`` 查找待恢复记录，只在消息列表以 ``role="user"`` 结尾时处理。
         通知包含可用的文件清单、Checkpoint 标识以及“先核对现状再继续”的要求；字符串内容
@@ -740,22 +742,28 @@ class AgentLoop:
         `_pending_recovery` 弹出，保证异常形状不会让恢复线索静默丢失。
         """
         recovery = self._pending_recovery.get(session_key)
-        if not recovery or not messages:
+        failure_block = self._savepoints.peek_failure_context(session_key)
+        if (not recovery and not failure_block) or not messages:
             return
         last = messages[-1]
         if last.get("role") != "user":
             # 最后一条消息不是用户 Turn 时，保持恢复待处理，使下次以用户消息结尾的组装注入它。
             return
         content = last.get("content")
-        files = recovery.get("files") or []
-        cid = recovery.get("checkpoint_id")
-        lines = ["[Recovery — the previous turn was interrupted before finishing]"]
-        if files:
-            lines.append("Files modified last turn: " + ", ".join(files))
-        if cid:
-            lines.append(f"Checkpoint: {cid}")
-        lines.append("Verify the current state of these files before continuing.")
-        block = "\n".join(lines)
+        blocks: list[str] = []
+        if recovery:
+            files = recovery.get("files") or []
+            cid = recovery.get("checkpoint_id")
+            lines = ["[Recovery — the previous turn was interrupted before finishing]"]
+            if files:
+                lines.append("Files modified last turn: " + ", ".join(files))
+            if cid:
+                lines.append(f"Checkpoint: {cid}")
+            lines.append("Verify the current state of these files before continuing.")
+            blocks.append("\n".join(lines))
+        if failure_block:
+            blocks.append(failure_block)
+        block = "\n\n".join(blocks)
         # 先修改、后弹出，从调用方视角看是原子操作。如果无法安全写入形状未知的 ``content``，
         # 恢复保持待处理，而不是被静默丢弃。
         if isinstance(content, str):
@@ -765,6 +773,8 @@ class AgentLoop:
         else:
             return  # 内容形状异常时保持待恢复状态
         self._pending_recovery.pop(session_key, None)
+        if failure_block:
+            self._savepoints.pop_failure_context(session_key)
 
     @trace.instrument("memory.store", extract=semconv.memory_store)
     async def _dispatch_backend_store(

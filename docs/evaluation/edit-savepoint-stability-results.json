@@ -1,0 +1,21 @@
+{
+  "generated_at": "2026-12-15T14:31:15.816739+00:00",
+  "total_scenarios": 100,
+  "total_passed": 100,
+  "pass_rate_pct": 100.0,
+  "rollback_accuracy_pct": 100.0,
+  "external_edit_guard_pct": 100.0,
+  "user_code_overwrites": 0,
+  "false_rollbacks": 0,
+  "repeat_detection_rate_pct": 100.0,
+  "false_repeat_triggers": 0,
+  "evaluation_latency_p50_ms": 0.911,
+  "evaluation_latency_p95_ms": 9.017,
+  "categories": {
+    "new_regression_rollback": "25/25",
+    "external_edit_guard": "20/20",
+    "preexisting_failure_ignore": "20/20",
+    "repeat_fingerprint_replan": "20/20",
+    "distinct_patch_no_false_repeat": "15/15"
+  }
+}
