@@ -24,47 +24,47 @@ set of execution boundaries.
 
 ---
 
-CodeFlow-harness is an open-source Agent Harness for concurrent tasks and
-multi-turn conversations. It makes task execution replayable and evaluable, with
-explicit tool-execution boundaries. Session queues and concurrency limits
-preserve tool order within a conversation while allowing different sessions to
-run concurrently. Checkpoint / Resume supports interrupted-task recovery, and
-Context management budgets and compresses model input.
+## Overview
 
-CLI, native TUI, Gateway, scheduled jobs, and messaging channels share one
-Runtime. It handles scheduling and cancellation, Context assembly, tool
-execution, Session persistence, tracing, and delivery. Regression evaluation
-covers scheduling, model-call cost, Context and Memory, tool execution, and
-recovery. Built-in project-level turn memory works without an external backend;
-optional Memory backends can add long-term recall, and this release does not
-bundle an external Memory implementation. Shell commands can run in Anthropic's
-SRT operating-system sandbox or BoxLite MicroVMs. SRT fails closed when its
-runtime or platform isolation is unavailable.
+CodeFlow-harness is an open-source Agent Harness for concurrent tasks and multi-turn conversations. Given that LLMs are inherently stochastic, it wraps model execution in deterministic runtime engineering so tasks remain **rollback-safe, isolated, resumable, replayable, and evaluable**. Across **1,125 git-tracked code files (266,230 lines)**, CLI, native TUI, Gateway, scheduled jobs, and Feishu channels share a single Runtime and execution boundary:
 
-Context management follows CodeFlow's layered approach. Before each model call,
-it budgets the prefix, Memory, Skills, relevant memories, and history while
-preserving the current user request. As history pressure rises, it first snips
-older tool results, then prioritizes recent turns, and at high pressure
-summarizes older history behind a saved boundary. Completed turns also produce
-local summaries. New requests retrieve up to three relevant summaries through
-semantic search and BM25, then merge rankings with reciprocal rank fusion (RRF).
-Install the optional `semantic-memory` extra for FastEmbed; if the package or
-model is unavailable, retrieval falls back to TF-IDF character vectors plus
-BM25. Summaries live under the project's Runtime state directory in
-`context_memory/`.
+- **Edit-level Savepoint Rollback & Failure Memory**: Creates pre-edit file savepoints and test baselines to roll back only patches that introduce new regressions; verifies pre/post file hashes to block overwriting external user edits, and builds failure fingerprints (goal + patch diff + normalized error output) to break retry loops (`100` deterministic test cases accurately trigger rollback and replanning).
+- **Concurrency Scheduling & Sandboxed Isolation**: Uses Python `asyncio` session-scoped queues for per-session serial / cross-session parallel execution without head-of-line blocking (`4,160` controlled runs reduced end-to-end P95 from `13.57s` to `11.66s`). `Git Worktree` isolates concurrent edits while Anthropic's `SRT` OS sandbox or BoxLite MicroVMs enforce fail-closed shell permissions (`90` security replays, `0` privilege escalations).
+- **Idempotent Checkpoints & Workspace Drift Guard**: Pairs per-turn out-of-band shadow-git snapshots with `IdempotentCheckpointStore`, persisting completed tool results by idempotency key and recomputing SHA-256 digests on resume to pause and warn if files drifted externally (`codeflow/agent/loop/checkpoint.py`).
+- **Context Engine Layered Compression & Retrieval**: Dynamically budgets prefix, Memory, Skills, retrieved memories, and history before every model call while preserving the active request; under pressure, snips older tool outputs, prunes older turns, and summarizes behind saved boundaries. Combines AST dependency analysis and function-level symbol-fingerprint invalidation with semantic search + BM25 (RRF; falls back to TF-IDF + BM25 without `semantic-memory`).
+- **Trajectory Recording, Offline Branch Replay & Eval**: Records JSONL execution traces (`TrajectoryRecorder`) and supports prefix-locked branching replay from any intermediate step (`OfflineBranchReplayer` in `codeflow/tracing/replay.py`) to pinpoint regressions. Evaluated on SWE-bench Verified (50 tasks), CodeFlowBench, and LLM Judge, layered compression lifted task resolution from **32% to 46% (23/50)**, trajectory score by **+0.8/5**, and cut input tokens by **13.44%**.
+
+![CodeFlow-harness Architecture](docs/assets/codeflow-architecture.png)
+
+<details>
+<summary>Module Dataflow (Mermaid)</summary>
 
 ```mermaid
 flowchart LR
     U["You"] --> H["CLI · TUI · Gateway · Cron · Feishu"]
-    H --> S["Spine"]
+    H --> S["Spine (asyncio Session Queues)"]
     S --> T["Turn Runner"]
     T --> A["Agent Loop"]
-    A <--> C["Context"]
-    A <--> M["Optional Memory"]
-    A <--> X["Tools · MCP · Sandbox"]
+    A <--> C["Context Engine (Layered · AST)"]
+    A <--> M["Checkpoint & Savepoint"]
+    A <--> X["Worktree · MCP · SRT Sandbox"]
     A <--> P["Providers"]
-    T --> E["Session · Tracing · Delivery"]
+    T --> E["Session · Tracing & Branch Replay"]
 ```
+
+</details>
+
+## Codebase Overview
+
+> Counted from `git ls-files` tracked source & script files (excluding lockfiles such as `uv.lock` / `package-lock.json` and build outputs) as of 2026-12-16.
+
+| Breakdown | Files | Total Lines | Non-Empty Lines | Scope |
+| --- | ---: | ---: | ---: | --- |
+| **Total Tracked Code** | **1,125** | **266,230** | **223,645** | Core source `135,689` · Tests `90,229` · Benchmarks `40,312` |
+| Python | 775 | 194,593 | 162,893 | Agent Runtime, Spine scheduler, Context Engine, Checkpoint/Savepoint, Tracing & Replay, eval suites |
+| TypeScript | 321 | 62,620 | 52,551 | Native TUI (`ui-tui`) and TS runtime components |
+| JavaScript | 16 | 5,368 | 4,976 | Extension scripts and tooling bridges |
+| CSS / YAML / Shell | 13 | 3,649 | 3,225 | Styling, CI/config manifests, and install scripts |
 
 ## Evaluation highlights
 

@@ -24,38 +24,45 @@ CLI、原生 TUI、Gateway、定时任务和消息渠道共用同一套 Runtime�
 
 ## 项目介绍
 
-CodeFlow-harness 是面向多任务并发与多轮对话的开源 Agent Harness，目标是让任务执行可复盘、可评测，
-并具有明确的工具执行边界。它通过会话队列和并发额度调度请求，支持同会话工具有序执行与跨会话并行；
-Checkpoint / Resume 用于中断恢复，Context 管理负责预算与压缩，SRT 为 Shell 命令提供操作系统级沙箱。
+CodeFlow-harness 是面向多任务并发与长会话场景的开源 Agent Harness，核心目标是在大模型自身存在随机性的前提下，用确定性的外部 Runtime 工程让任务执行**可回滚、可隔离、可续跑、可回放、可评测**。全仓库共 **1,125 个 Git 追踪代码文件、266,230 行代码**，CLI、原生 TUI、后台 Gateway、定时任务和飞书通道共用同一套 Runtime 与执行边界：
 
-CLI、原生 TUI、后台 Gateway、定时任务和消息渠道共用同一套 Runtime。Runtime 负责调度与取消、
-上下文组装、工具调用、Session 持久化、链路追踪和结果交付；原生 TUI 支持查看并继续历史会话。
-评测体系覆盖任务调度、模型调用成本、上下文与记忆、工具执行和恢复能力。
-Shell 可选择 Anthropic SRT 操作系统沙箱或 BoxLite MicroVM；SRT 初始化或运行不可用时会拒绝执行，
-不会静默退回宿主机 Shell。
+- **改错回滚与失败记忆**：改写文件前自动创建 Edit Savepoint 并记录测试基线，仅回滚引入新增回归的补丁；结合前后文件哈希防外部误覆盖，并以“任务目标 + Patch Diff + 降噪报错”合成错误指纹打破重复试错（`100` 组确定性测试均准确触发回滚与重规划）。
+- **多任务并发调度与安全隔离**：基于 Python `asyncio` 实现“会话内串行、跨会话并行、全局限流”，消除跨会话队头阻塞（`4,160` 次对照端到端 P95 从 `13.57s` 降至 `11.66s`）；配合 `Git Worktree` 物理隔离修改与 Anthropic `SRT` 操作系统级沙箱/BoxLite MicroVM 控权（初始化不可用时 fail-closed 拒绝执行，不会静默退回宿主机 Shell；`90` 次安全回放 `0` 越权）。
+- **幂等 Checkpoint 与工作区防漂移**：除每 Turn out-of-band shadow-git 快照外，提供步骤级幂等 `IdempotentCheckpointStore` 缓存已完成工具结果，并在恢复执行前对已跟踪文件重算 SHA-256 哈希，检测到外部修改即暂停续跑并告警（`codeflow/agent/loop/checkpoint.py`）。
+- **Context Engine 分层压缩与精准召回**：每次模型调用前按前缀、Memory、Skills、相关记忆和历史动态分配 Token 预算；高压时分层压缩旧工具输出、裁剪旧轮次并记录摘要边界；已实现 AST 依赖图与函数级符号指纹失效校验，结合语义向量与 BM25（RRF）召回历史摘要（未安装 `semantic-memory` 时降级为 TF-IDF + BM25）。
+- **轨迹录制、离线分支回放与评测闭环**：内置 `TrajectoryRecorder`（JSONL）与 `OfflineBranchReplayer`（`codeflow/tracing/replay.py`），支持锁死前缀观察并从任意中间步切出分支定位退化；基于 SWE-bench Verified 50 题、CodeFlowBench 与 LLM Judge 迭代上下文分层压缩，任务解决率由 **32% 提至 46%（23/50）**，轨迹分提升 **0.8/5**，输入 Token 降低 **13.44%**。
 
-CodeFlow 也提供 CodeFlowBench，用来评估 Agent Runtime、Context、工具与记忆相关能力。
-外部 Memory Backend 可以按需接入；未配置时，系统会明确保持关闭状态。项目运行环境为
-Python 3.12，原生 TUI 使用 Node.js 22。
+![CodeFlow-harness 系统架构](docs/assets/codeflow-architecture.png)
 
-上下文管理采用 CodeFlow 的分层方案：每次模型调用前按前缀、Memory、Skills、相关记忆和历史分配预算，
-当前用户请求保持完整；随着历史压力升高，先压缩旧工具结果、再优先裁剪旧轮次，达到高压阈值时将较早历史
-总结并记录边界，同时继续携带最近对话。已完成轮次会生成本地摘要，新问题通过语义检索与 BM25 两路召回，
-再用 RRF 融合排名，最多注入三条。语义模型可通过 `semantic-memory` extra 安装；未安装或模型不可用时，
-使用 TF-IDF 字符向量与 BM25 降级。摘要保存在项目 Runtime 状态目录的 `context_memory/` 中。
+<details>
+<summary>模块数据流简图（Mermaid）</summary>
 
 ```mermaid
 flowchart LR
     U["你"] --> H["CLI · TUI · Gateway · Cron · 飞书"]
-    H --> S["Spine"]
+    H --> S["Spine (asyncio 会话队列)"]
     S --> T["Turn Runner"]
     T --> A["Agent Loop"]
-    A <--> C["Context"]
-    A <--> M["可选 Memory"]
-    A <--> X["Tools · MCP · Sandbox"]
+    A <--> C["Context Engine (分层压缩 · AST)"]
+    A <--> M["Checkpoint & Savepoint"]
+    A <--> X["Worktree · MCP · SRT Sandbox"]
     A <--> P["Providers"]
-    T --> E["Session · Tracing · Delivery"]
+    T --> E["Session · Tracing & Branch Replay"]
 ```
+
+</details>
+
+## 代码规模概览
+
+> 统计口径：`git ls-files` 已追踪源码与脚本（已排除 `uv.lock`、`package-lock.json` 等锁文件及构建输出目录），截至 2026-12-16。
+
+| 维度 | 文件数 | 总行数 | 非空行数 | 说明 |
+| --- | ---: | ---: | ---: | --- |
+| **仓库代码总计** | **1,125** | **266,230** | **223,645** | 核心实现 `135,689` 行 · 测试 `90,229` 行 · 评测基准 `40,312` 行 |
+| Python | 775 | 194,593 | 162,893 | Agent Runtime、Spine 调度、Context Engine、Checkpoint/Savepoint、Tracing & Replay、评测套件 |
+| TypeScript | 321 | 62,620 | 52,551 | 原生 TUI (`ui-tui`) 与 TS 交互组件 |
+| JavaScript | 16 | 5,368 | 4,976 | 扩展工具与前端桥接脚本 |
+| CSS / YAML / Shell | 13 | 3,649 | 3,225 | 样式、CI/配置模板与安装脚本 |
 
 ## 测评结果概览
 
