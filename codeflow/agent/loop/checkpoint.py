@@ -18,7 +18,14 @@ Junk 与 likely-credential path；Work-tree 自身 ``.gitignore`` 继续按 Git 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import os
+import re
+import time
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 from loguru import logger
 
@@ -106,6 +113,156 @@ _GC_EVERY_N_COMMITS = 50
 # 都可能让 ``communicate()`` 永久挂起并锁死 Agent Loop。该值宽裕到可容纳正常冷启动，
 # 又足够严格，能在一个 Turn 内识别真正挂起。
 _GIT_TIMEOUT_SECONDS = 30.0
+_MISSING_FILE_SENTINEL = "__MISSING__"
+
+
+def _safe_session_filename(session_key: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(session_key or "default").strip()).strip("-")
+    digest = hashlib.sha256(str(session_key).encode("utf-8")).hexdigest()[:12]
+    prefix = (cleaned or "session")[:48]
+    return f"{prefix}-{digest}.json"
+
+
+def _normalize_tracked_rel(workspace: Path, file_path: Path | str) -> str:
+    p = Path(file_path)
+    if p.is_absolute():
+        try:
+            return p.resolve().relative_to(workspace).as_posix()
+        except ValueError:
+            return p.as_posix()
+    return str(file_path).replace("\\", "/").lstrip("./")
+
+
+def _compute_file_sha256(workspace: Path, rel_path: str) -> str:
+    target = (workspace / rel_path).resolve()
+    if not target.is_relative_to(workspace):
+        raise ValueError(f"Tracked path escapes workspace: {rel_path}")
+    if not target.exists() or not target.is_file():
+        return _MISSING_FILE_SENTINEL
+    return hashlib.sha256(target.read_bytes()).hexdigest()
+
+
+@dataclass(frozen=True)
+class StepCheckpointRecord:
+    session_key: str
+    step_index: int
+    idempotency_key: str
+    tool_name: str
+    tool_result: Any
+    file_hashes: dict[str, str] = field(default_factory=dict)
+    created_at: float = field(default_factory=time.time)
+
+
+@dataclass(frozen=True)
+class ResumeVerificationResult:
+    can_resume: bool
+    drift_detected: bool
+    drifted_files: list[str] = field(default_factory=list)
+    completed_keys: tuple[str, ...] = ()
+    cached_results: dict[str, Any] = field(default_factory=dict)
+    last_step_index: int = -1
+
+
+class IdempotentCheckpointStore:
+    """持久化步骤级幂等 Checkpoint，并在恢复时通过工作区文件哈希检测外部漂移。"""
+
+    def __init__(self, workspace: Path, store_dir: Path) -> None:
+        self._workspace = Path(workspace).expanduser().resolve()
+        self._store_dir = Path(store_dir).expanduser().resolve()
+
+    def _session_path(self, session_key: str) -> Path:
+        return self._store_dir / _safe_session_filename(session_key)
+
+    def _load_state(self, session_key: str) -> dict[str, Any]:
+        path = self._session_path(session_key)
+        if not path.exists():
+            return {"session_key": session_key, "steps": {}, "file_hashes": {}, "last_step_index": -1}
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {"session_key": session_key, "steps": {}, "file_hashes": {}, "last_step_index": -1}
+        data.setdefault("steps", {})
+        data.setdefault("file_hashes", {})
+        data.setdefault("last_step_index", -1)
+        return data
+
+    def _save_state(self, session_key: str, state: dict[str, Any]) -> None:
+        self._store_dir.mkdir(parents=True, exist_ok=True)
+        target = self._session_path(session_key)
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, target)
+
+    def record_step(
+        self,
+        session_key: str,
+        *,
+        step_index: int,
+        idempotency_key: str,
+        tool_name: str,
+        tool_result: Any,
+        tracked_files: list[Path | str] | tuple[Path | str, ...] = (),
+    ) -> StepCheckpointRecord:
+        if not idempotency_key:
+            raise ValueError("idempotency_key must be non-empty")
+        state = self._load_state(session_key)
+        steps: dict[str, dict[str, Any]] = state["steps"]
+        existing = steps.get(idempotency_key)
+        if existing is not None:
+            return StepCheckpointRecord(**existing)
+
+        file_hashes: dict[str, str] = dict(state.get("file_hashes", {}))
+        for item in tracked_files:
+            rel = _normalize_tracked_rel(self._workspace, item)
+            file_hashes[rel] = _compute_file_sha256(self._workspace, rel)
+
+        record = StepCheckpointRecord(
+            session_key=session_key,
+            step_index=step_index,
+            idempotency_key=idempotency_key,
+            tool_name=tool_name,
+            tool_result=tool_result,
+            file_hashes=file_hashes,
+        )
+        steps[idempotency_key] = asdict(record)
+        state["file_hashes"] = file_hashes
+        state["last_step_index"] = max(int(state.get("last_step_index", -1)), int(step_index))
+        self._save_state(session_key, state)
+        return record
+
+    def get_cached_result(self, session_key: str, idempotency_key: str) -> tuple[bool, Any]:
+        state = self._load_state(session_key)
+        entry = state["steps"].get(idempotency_key)
+        if entry is None:
+            return False, None
+        return True, entry.get("tool_result")
+
+    def verify_resume(self, session_key: str) -> ResumeVerificationResult:
+        path = self._session_path(session_key)
+        if not path.exists():
+            return ResumeVerificationResult(can_resume=True, drift_detected=False)
+        state = self._load_state(session_key)
+        expected_hashes: dict[str, str] = state.get("file_hashes", {})
+        drifted: list[str] = []
+        for rel, expected_digest in sorted(expected_hashes.items()):
+            current_digest = _compute_file_sha256(self._workspace, rel)
+            if current_digest != expected_digest:
+                drifted.append(rel)
+        steps: dict[str, dict[str, Any]] = state.get("steps", {})
+        completed_keys = tuple(steps.keys())
+        cached_results = {k: v.get("tool_result") for k, v in steps.items()}
+        return ResumeVerificationResult(
+            can_resume=len(drifted) == 0,
+            drift_detected=len(drifted) > 0,
+            drifted_files=drifted,
+            completed_keys=completed_keys,
+            cached_results=cached_results,
+            last_step_index=int(state.get("last_step_index", -1)),
+        )
+
+    def clear(self, session_key: str) -> None:
+        path = self._session_path(session_key)
+        if path.exists():
+            path.unlink()
 
 
 class CheckpointService:
@@ -145,6 +302,44 @@ class CheckpointService:
         self._git_dir = candidate
         self._ready = False
         self._commit_count = 0
+        self._step_store: IdempotentCheckpointStore | None = None
+
+    @property
+    def step_store(self) -> IdempotentCheckpointStore:
+        if self._step_store is None:
+            self._step_store = IdempotentCheckpointStore(
+                self._workspace,
+                self._git_dir.parent / "step-checkpoints",
+            )
+        return self._step_store
+
+    def record_step(
+        self,
+        session_key: str,
+        *,
+        step_index: int,
+        idempotency_key: str,
+        tool_name: str,
+        tool_result: Any,
+        tracked_files: list[Path | str] | tuple[Path | str, ...] = (),
+    ) -> StepCheckpointRecord:
+        return self.step_store.record_step(
+            session_key,
+            step_index=step_index,
+            idempotency_key=idempotency_key,
+            tool_name=tool_name,
+            tool_result=tool_result,
+            tracked_files=tracked_files,
+        )
+
+    def get_cached_result(self, session_key: str, idempotency_key: str) -> tuple[bool, Any]:
+        return self.step_store.get_cached_result(session_key, idempotency_key)
+
+    def verify_resume(self, session_key: str) -> ResumeVerificationResult:
+        return self.step_store.verify_resume(session_key)
+
+    def clear_steps(self, session_key: str) -> None:
+        self.step_store.clear(session_key)
 
     async def _git(self, *args: str) -> tuple[int, str, str]:
         """针对 Shadow Repo 运行 Git Command，并返回 ``(rc, out, err)``。
@@ -300,4 +495,9 @@ class CheckpointService:
             logger.debug("checkpoint gc failed: {}", err.strip())
 
 
-__all__ = ["CheckpointService"]
+__all__ = [
+    "CheckpointService",
+    "IdempotentCheckpointStore",
+    "ResumeVerificationResult",
+    "StepCheckpointRecord",
+]

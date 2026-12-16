@@ -743,7 +743,15 @@ class AgentLoop:
         """
         recovery = self._pending_recovery.get(session_key)
         failure_block = self._savepoints.peek_failure_context(session_key)
-        if (not recovery and not failure_block) or not messages:
+        drift_files: list[str] = []
+        if self._checkpoint is not None:
+            try:
+                resume_check = self._checkpoint.verify_resume(session_key)
+                if resume_check.drift_detected:
+                    drift_files = resume_check.drifted_files
+            except Exception as exc:  # noqa: BLE001 — 恢复核验不得中断正常 Turn
+                logger.debug("checkpoint verify_resume failed: {}", exc)
+        if (not recovery and not failure_block and not drift_files) or not messages:
             return
         last = messages[-1]
         if last.get("role") != "user":
@@ -761,6 +769,13 @@ class AgentLoop:
                 lines.append(f"Checkpoint: {cid}")
             lines.append("Verify the current state of these files before continuing.")
             blocks.append("\n".join(lines))
+        if drift_files:
+            blocks.append(
+                "[Workspace Drift Detected — resume paused for verification]\n"
+                "Modified outside checkpoint: "
+                + ", ".join(drift_files)
+                + "\nRe-read these files before applying edits."
+            )
         if failure_block:
             blocks.append(failure_block)
         block = "\n\n".join(blocks)

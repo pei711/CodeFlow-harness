@@ -13,8 +13,23 @@ Behavior。
 from __future__ import annotations
 
 from . import config, trace
+from .replay import (
+    BranchReplayDiff,
+    OfflineBranchReplayer,
+    TrajectoryRecord,
+    TrajectoryRecorder,
+    TrajectoryStep,
+)
 
-__all__ = ["enabled", "trace"]
+__all__ = [
+    "BranchReplayDiff",
+    "OfflineBranchReplayer",
+    "TrajectoryRecord",
+    "TrajectoryRecorder",
+    "TrajectoryStep",
+    "enabled",
+    "trace",
+]
 
 
 def enabled() -> bool:
