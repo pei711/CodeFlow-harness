@@ -205,6 +205,31 @@ const shortModelLabel = (model: string) =>
 const modelLabel = (model: string, effort?: string, fast?: boolean) =>
   [shortModelLabel(model), effortLabel(effort), fast ? 'fast' : ''].filter(Boolean).join(' ')
 
+export type ContextMeterTier = 'bad' | 'critical' | 'good' | 'warn'
+
+export function contextMeter(pct: number): { bar: string; tier: ContextMeterTier } {
+  const clamped = Math.max(0, Math.min(100, pct))
+  const filled = Math.round((clamped / 100) * 5)
+  const bar = `${'█'.repeat(filled)}${'░'.repeat(5 - filled)}`
+  const tier: ContextMeterTier =
+    clamped >= 95 ? 'critical' : clamped >= 80 ? 'bad' : clamped >= 60 ? 'warn' : 'good'
+
+  return { bar, tier }
+}
+
+const meterColor = (tier: ContextMeterTier, t: Theme): string => {
+  if (tier === 'critical') {
+    return t.color.statusCritical
+  }
+  if (tier === 'bad') {
+    return t.color.statusBad
+  }
+  if (tier === 'warn') {
+    return t.color.statusWarn
+  }
+  return t.color.statusGood
+}
+
 export function GoodVibesHeart({ tick, t }: { tick: number; t: Theme }) {
   const [active, setActive] = useState(false)
   const [color, setColor] = useState(t.color.accent)
@@ -247,6 +272,7 @@ export function StatusRule({
   t
 }: StatusRuleProps) {
   const pct = usage.context_percent
+  const meter = pct != null ? contextMeter(pct) : null
 
   const ctxLabel = usage.context_max
     ? `${fmtK(usage.context_used ?? 0)}/${fmtK(usage.context_max)}`
@@ -266,9 +292,14 @@ export function StatusRule({
           ) : (
             <Text color={statusColor}>{`◆ ${status}`}</Text>
           )}
-          {modelMeta ? <Text color={t.color.muted}> · {modelMeta}</Text> : null}
+          {modelMeta ? <Text color={t.color.text}> · {modelMeta}</Text> : null}
           {ctxLabel ? <Text color={t.color.muted}> · {ctxLabel}</Text> : null}
-          {pct != null ? <Text color={t.color.muted}> · {pct}%</Text> : null}
+          {meter != null && pct != null ? (
+            <Text color={meterColor(meter.tier, t)}>
+              {' · '}
+              {leftWidth >= 36 ? `${meter.bar} ${pct}%` : `${pct}%`}
+            </Text>
+          ) : null}
           {sessionStartedAt ? (
             <Text color={t.color.muted}>
               {' '}

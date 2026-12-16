@@ -11,14 +11,17 @@ import { HOTKEYS } from '../content/hotkeys.js'
 
 const COMMON_COMMANDS: [string, string][] = [
   ['/help', 'full list of commands + hotkeys'],
+  ['/model', 'switch provider or model'],
+  ['/sessions', 'browse, create, or delete sessions'],
   ['/clear', 'start a new session'],
   ['/resume', 'resume a prior session'],
   ['/details', 'control transcript detail level'],
   ['/copy', 'copy selection or last assistant message'],
+  ['!cmd', 'run a sandboxed shell command'],
   ['/quit', 'exit codeflow']
 ]
 
-const HOTKEY_PREVIEW = HOTKEYS.slice(0, 8)
+const HOTKEY_PREVIEW = HOTKEYS.slice(0, 5)
 
 export function HelpHint({ t }: { t: Theme }) {
   const labelW = Math.max(...COMMON_COMMANDS.map(([k]) => k.length), ...HOTKEY_PREVIEW.map(([k]) => k.length))
@@ -36,18 +39,18 @@ export function HelpHint({ t }: { t: Theme }) {
         opaque
         paddingX={1}
       >
-        <Text>
-          <Text bold color={t.color.primary}>
-            ? quick help
-          </Text>
-          <Text color={t.color.muted}>{'  ·  type /help for the full panel  ·  backspace to dismiss'}</Text>
-        </Text>
-
-        <Box marginTop={1}>
-          <Text bold color={t.color.accent}>
-            Common commands
+        <Box backgroundColor={t.color.surfaceRaised} paddingX={1}>
+          <Text>
+            <Text bold color={t.color.primary}>
+              {t.brand.icon} quick help
+            </Text>
+            <Text color={t.color.muted}>{'  ·  type /help for the full panel  ·  backspace to dismiss'}</Text>
           </Text>
         </Box>
+
+        <Text bold color={t.color.accent}>
+          Common commands
+        </Text>
 
         {COMMON_COMMANDS.map(([k, v]) => (
           <Text key={k}>
@@ -56,11 +59,9 @@ export function HelpHint({ t }: { t: Theme }) {
           </Text>
         ))}
 
-        <Box marginTop={1}>
-          <Text bold color={t.color.accent}>
-            Hotkeys
-          </Text>
-        </Box>
+        <Text bold color={t.color.accent}>
+          Hotkeys
+        </Text>
 
         {HOTKEY_PREVIEW.map(([k, v]) => (
           <Text key={k}>

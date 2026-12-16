@@ -281,7 +281,9 @@ const ComposerPane = memo(function ComposerPane({
 
             <Box
               backgroundColor={ui.theme.color.surface}
-              borderColor={ui.theme.color.sessionBorder}
+              borderColor={
+                sh ? ui.theme.color.shellDollar : ui.busy ? ui.theme.color.thinking : ui.theme.color.sessionBorder
+              }
               borderStyle={composer.cols - promptWidth >= 24 ? 'round' : undefined}
               flexDirection="column"
               onMouseDown={captureInputDrag}
@@ -324,6 +326,11 @@ const ComposerPane = memo(function ComposerPane({
               </Box>
 
               <Box position="absolute" right={0}>
+                {sh && composer.cols >= 44 ? (
+                  <Text bold color={ui.theme.color.shellDollar}>
+                    SHELL{' '}
+                  </Text>
+                ) : null}
                 <GoodVibesHeart t={ui.theme} tick={status.goodVibesTick} />
               </Box>
             </Box>

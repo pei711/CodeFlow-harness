@@ -11,10 +11,30 @@ import type { SessionListItem, SessionListResponse } from '../gatewayTypes.js'
 import type { Theme } from '../theme.js'
 import type { TuiRpcClient } from '../tuiRpcClient.js'
 
-import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import { $uiSessionBusy, $uiTurnBusy } from '../app/uiStore.js'
+import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 
 const MAX_VISIBLE = 8
+
+export function formatRelativeAge(startedAtSeconds: number, nowMs = Date.now()): string {
+  const diffSeconds = Math.max(0, Math.floor(nowMs / 1000 - startedAtSeconds))
+
+  if (diffSeconds < 60) {
+    return 'just now'
+  }
+
+  if (diffSeconds < 3600) {
+    return `${Math.floor(diffSeconds / 60)}m ago`
+  }
+
+  if (diffSeconds < 86400) {
+    return `${Math.floor(diffSeconds / 3600)}h ago`
+  }
+
+  const days = Math.floor(diffSeconds / 86400)
+
+  return days === 1 ? 'yesterday' : `${days}d ago`
+}
 
 export const SessionSidebar = memo(function SessionSidebar({
   activeSid,
@@ -71,8 +91,8 @@ export const SessionSidebar = memo(function SessionSidebar({
 
   return (
     <Box
-      borderColor={t.color.border}
-      borderStyle="single"
+      borderColor={t.color.sessionBorder}
+      borderStyle="round"
       flexDirection="column"
       flexShrink={0}
       paddingX={1}
@@ -80,7 +100,7 @@ export const SessionSidebar = memo(function SessionSidebar({
     >
       <Box justifyContent="space-between" marginBottom={1}>
         <Text bold color={t.color.accent}>
-          History
+          {t.brand.icon} History
         </Text>
         <Text color={t.color.muted}>{items.length}</Text>
       </Box>
@@ -88,18 +108,18 @@ export const SessionSidebar = memo(function SessionSidebar({
       {items.slice(0, MAX_VISIBLE).map(session => {
         const selected = session.id === activeSid
         const label = session.title || session.preview || '(untitled)'
-        const ageDays = Math.max(0, Math.floor((Date.now() / 1000 - session.started_at) / 86400))
-        const age = ageDays === 0 ? 'today' : ageDays === 1 ? 'yesterday' : `${ageDays}d ago`
+        const age = formatRelativeAge(session.started_at)
 
         return (
           <Box
+            backgroundColor={selected ? t.color.surfaceRaised : undefined}
             flexDirection="column"
             key={session.id}
             marginBottom={1}
             onClick={switchBlocked ? undefined : () => onSelect(session.id)}
           >
-            <Text bold={selected} color={selected ? t.color.accent : t.color.text} wrap="truncate-end">
-              {selected ? '› ' : '  '}
+            <Text bold={selected} color={selected ? t.color.primary : t.color.text} wrap="truncate-end">
+              {selected ? '◆ ' : '  '}
               {label}
             </Text>
             <Text color={t.color.muted} wrap="truncate-end">
@@ -115,14 +135,15 @@ export const SessionSidebar = memo(function SessionSidebar({
       {items.length > MAX_VISIBLE && <Text color={t.color.muted}>+{items.length - MAX_VISIBLE} more</Text>}
 
       <Box flexGrow={1} />
-      {switchBlocked ? (
-        <Text color={t.color.label}>wait for turn to finish</Text>
-      ) : (
-        <>
-          <Text color={t.color.muted}>/sessions</Text>
-          <Text color={t.color.muted}>browse · create · delete</Text>
-        </>
-      )}
+      <Box borderBottom={false} borderColor={t.color.border} borderLeft={false} borderRight={false} borderStyle="single" borderTop>
+        {switchBlocked ? (
+          <Text color={t.color.label}>wait for turn to finish</Text>
+        ) : (
+          <Text color={t.color.muted} wrap="truncate-end">
+            <Text color={t.color.info}>/sessions</Text> browse · <Text color={t.color.info}>/clear</Text> new
+          </Text>
+        )}
+      </Box>
     </Box>
   )
 })

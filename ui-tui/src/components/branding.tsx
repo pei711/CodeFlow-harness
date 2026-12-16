@@ -171,7 +171,7 @@ export function SessionPanel({ info, maxCols, sid, t }: SessionPanelProps) {
   const stdoutCols = useStdout().stdout?.columns ?? 100
   const cols = maxCols ?? stdoutCols
   const w = Math.max(20, cols - 6)
-  const lineBudget = Math.max(12, w - 2)
+  const lineBudget = Math.max(12, w - 4)
   const strip = (s: string) => (s.endsWith('_tools') ? s.slice(0, -6) : s)
 
   const footerMeta = `${info.model.split('/').pop()} · ${formatProvider(info.provider, info.model)}${sid ? ` · ${sid}` : ''}`
@@ -279,10 +279,10 @@ export function SessionPanel({ info, maxCols, sid, t }: SessionPanelProps) {
   }
 
   return (
-    <Box flexDirection="column" marginBottom={1} width={w}>
+    <Box borderColor={t.color.sessionBorder} borderStyle="round" flexDirection="column" marginBottom={1} paddingX={1} width={w}>
       <Box backgroundColor={t.color.surfaceRaised} justifyContent="space-between" paddingX={1}>
         <Text bold color={t.color.text}>
-          {t.brand.name}
+          <Text color={t.color.primary}>{t.brand.icon}</Text> {t.brand.name}
           {info.version ? ` v${info.version}` : ''}
           {info.release_date ? ` (${info.release_date})` : ''}
         </Text>
@@ -290,8 +290,8 @@ export function SessionPanel({ info, maxCols, sid, t }: SessionPanelProps) {
       </Box>
 
       <Box paddingX={1}>
-        <Text color={t.color.muted} wrap="truncate-end">
-          {info.cwd || process.cwd()}
+        <Text color={t.color.path} wrap="truncate-end">
+          ⌂ {info.cwd || process.cwd()}
         </Text>
       </Box>
 
@@ -348,9 +348,19 @@ export function SessionPanel({ info, maxCols, sid, t }: SessionPanelProps) {
           </Box>
         )}
 
-        <Text color={t.color.muted}>
-          <Text color={t.color.info}>/help</Text> commands
-        </Text>
+        <Box borderBottom={false} borderColor={t.color.border} borderLeft={false} borderRight={false} borderStyle="single" borderTop marginTop={1}>
+          <Text color={t.color.muted} wrap="truncate-end">
+            <Text color={t.color.info}>/help</Text> commands
+            {'  ·  '}
+            <Text color={t.color.info}>/resume</Text> sessions
+            {'  ·  '}
+            <Text color={t.color.info}>/model</Text> switch
+            {'  ·  '}
+            <Text color={t.color.info}>!cmd</Text> shell
+            {'  ·  '}
+            <Text color={t.color.info}>?</Text> hotkeys
+          </Text>
+        </Box>
       </Box>
     </Box>
   )
@@ -358,10 +368,10 @@ export function SessionPanel({ info, maxCols, sid, t }: SessionPanelProps) {
 
 export function Panel({ sections, t, title }: PanelProps) {
   return (
-    <Box flexDirection="column" paddingX={1} paddingY={1}>
-      <Box marginBottom={1}>
+    <Box borderColor={t.color.border} borderStyle="round" flexDirection="column" marginY={0} paddingX={1}>
+      <Box backgroundColor={t.color.surfaceRaised} marginBottom={1} paddingX={1}>
         <Text bold color={t.color.heading}>
-          {title}
+          {t.brand.icon} {title}
         </Text>
       </Box>
 
